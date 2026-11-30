@@ -272,9 +272,9 @@ const localKey='tsumiage_data_v4',backupKey='tsumiage_before_sync_backup',scoren
 const headerSync=document.createElement('div');headerSync.className='flex';headerSync.style.justifyContent='flex-end';headerSync.style.alignItems='center';
 headerSync.innerHTML='<button id="quickSync" class="secondary" type="button" disabled>同期</button><span id="syncstatus" class="muted" role="status">接続準備中…</span>';
 document.querySelector('header').append(headerSync);
-const account=document.createElement('section');account.className='card wide';account.innerHTML='<h2>アカウント設定</h2><div id="authui" class="flex"></div>';
-const footer=document.querySelector('footer');footer.before(account);account.style.maxWidth='1100px';account.style.margin='16px auto';account.style.width='calc(100% - 32px)';
-const ui=document.getElementById('authui'),quick=document.getElementById('quickSync'),status=s=>document.getElementById('syncstatus').textContent=s;
+const account=document.createElement('section');account.className='card wide';account.innerHTML='<h2>アカウント設定</h2><div id="authui" class="flex"></div><p id="authstatus" class="muted" role="status"></p>';
+document.querySelector('header').after(account);account.style.maxWidth='1100px';account.style.margin='16px auto';account.style.width='calc(100% - 32px)';
+const ui=document.getElementById('authui'),quick=document.getElementById('quickSync'),status=s=>{document.getElementById('syncstatus').textContent=s;document.getElementById('authstatus').textContent=s};
 let user=null,working=false,last=null,ready=false,signingOut=false;
 function clearPrivateCache(){localStorage.removeItem(localKey);localStorage.removeItem(backupKey);last=null}
 const read=()=>{try{return JSON.parse(localStorage.getItem(localKey))||{tasks:[],goals:[],days:{}}}catch{return {tasks:[],goals:[],days:{}}}};
@@ -293,7 +293,18 @@ if(!user){
 const email=document.createElement('input');email.type='email';email.placeholder='メールアドレス';email.autocomplete='email';
 const pwd=document.createElement('input');pwd.type='password';pwd.placeholder='パスワード';pwd.autocomplete='current-password';
 ui.append(email,pwd);
-ui.append(button('ログイン',async()=>{const {data,error}=await sb.auth.signInWithPassword({email:email.value,password:pwd.value});status(error?error.message:'ログインしました');if(data?.user)await start(data.user)}));
+const login=button('ログイン',async()=>{
+  login.disabled=true;status('ログイン中…');
+  try{
+    const {data:result,error}=await sb.auth.signInWithPassword({email:email.value.trim(),password:pwd.value});
+    if(error){status('ログインエラー: '+error.message);return}
+    if(!result?.user){status('ログイン情報を確認できませんでした');return}
+    status('認証成功。クラウドの記録を読み込んでいます…');
+    await start(result.user);
+  }catch(err){status('ログイン通信エラー: '+err.message)}
+  finally{login.disabled=false}
+});
+ui.append(login);
 ui.append(button('新規登録',async()=>{const {error}=await sb.auth.signUp({email:email.value,password:pwd.value,options:{emailRedirectTo:location.origin+location.pathname}});status(error?error.message:'確認メールを確認してからログインしてください')} ,true));
 }else{
 ui.append(document.createTextNode(user.email+' '));
@@ -362,24 +373,34 @@ const {error}=await q;if(error)throw error
 }
 async function initialLoad(force=false){
 if(!user||working)return;working=true;ready=false;
+const loadingUserId=user.id;
 try{
-status('クラウドのデータを確認中…');
-const rows=await fetchAll(),cloud=toLocal(rows),local=migrateScores(read());
-if(meaningful(local)&&!meaningful(cloud)){
-if(confirm('端末内の既存記録をクラウドへ移行しますか？（キャンセルすると端末の内容は保持したまま同期を開始しません）')){
-localStorage.setItem(backupKey,JSON.stringify(local));
-const normalized=normalize(local);await writeAll(normalized,rows);localStorage.setItem(localKey,JSON.stringify(normalized));last=JSON.stringify(normalized);ready=true;status('クラウドへ移行完了。画面を更新します。');location.reload();return
-}else{status('既存記録を保護するため、同期は開始していません。');return}
-}
-if(meaningful(local)&&JSON.stringify(local)!==JSON.stringify(cloud)){
-if(!force&&!confirm('クラウドの記録をこの端末に読み込みます。現在の端末データは別にバックアップします。続行しますか？')){status('同期を保留しました');return}
-localStorage.setItem(backupKey,JSON.stringify(local))
-}
-const changed=JSON.stringify(local)!==JSON.stringify(cloud);
-localStorage.setItem(localKey,JSON.stringify(cloud));last=JSON.stringify(cloud);ready=true;
-status('クラウド同期が有効です。変更は自動保存されます。');
-if(changed)location.reload();else document.documentElement.classList.remove('auth-locked')
-}catch(e){status('同期エラー: '+e.message)}finally{working=false}
+  status('クラウドのデータを確認中…');
+  const rows=await fetchAll();
+  if(!user||user.id!==loadingUserId)return; // ログアウト後の再表示を防止
+  let cloud=toLocal(rows),local=migrateScores(read());
+  if(meaningful(local)&&!meaningful(cloud)){
+    // 初期移行だけは明示的に確認する。中止してもログイン画面を固めない。
+    localStorage.setItem(backupKey,JSON.stringify(local));
+    if(confirm('この端末にのみ残っている過去の記録をクラウドへ移行しますか？')){
+      cloud=normalize(local);
+      await writeAll(cloud,rows);
+      if(!user||user.id!==loadingUserId)return;
+    }
+  }else if(meaningful(local)&&JSON.stringify(local)!==JSON.stringify(cloud)){
+    // 古い端末内データを消す前に保管。同期中の確認ダイアログで画面を塞がない。
+    localStorage.setItem(backupKey,JSON.stringify(local));
+  }
+  localStorage.setItem(localKey,JSON.stringify(cloud));
+  data=cloud; // 再読み込みせずにUIを更新（スマホの再読み込みループを防止）
+  redraw();
+  last=JSON.stringify(cloud);
+  ready=true;
+  document.documentElement.classList.remove('auth-locked');
+  status('ログイン完了。クラウドの記録を読み込みました');
+}catch(e){
+  status('ログイン後のデータ読込エラー: '+e.message+'。アカウント設定の「クラウドから再取得」で再試行できます。');
+}finally{working=false}
 }
 async function synchronize(manual=false){
 if(!ready||working||!user)return false;
@@ -393,7 +414,7 @@ localStorage.setItem(localKey,JSON.stringify(local));last=JSON.stringify(local);
 quick.onclick=async()=>{if(!user)return;const ok=await synchronize(true);if(ok!==false&&ready)await initialLoad(true)};
 async function start(u){user=u;render();await initialLoad()}
 render();status(sb?'未ログインの場合はメールアドレスで登録・ログインしてください。':'接続ライブラリの読込に失敗しました');
-if(sb){sb.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_OUT'){document.documentElement.classList.add('auth-locked');user=null;ready=false;clearPrivateCache();render();if(!signingOut)location.reload()}});sb.auth.getSession().then(({data,error})=>{if(error){render();status('認証状態の確認に失敗しました: '+error.message)}else if(data.session?.user)start(data.session.user);else{render();status('未ログインです。メールアドレスで新規登録またはログインしてください')}}).catch(e=>{render();status('認証確認エラー: '+e.message)})}
+if(sb){sb.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_OUT'){document.documentElement.classList.add('auth-locked');user=null;ready=false;clearPrivateCache();data={scoreSchema:4,goals:[],tasks:[],routines:[],routineChecks:[],days:{}};redraw();render()}});sb.auth.getSession().then(({data,error})=>{if(error){render();status('認証状態の確認に失敗しました: '+error.message)}else if(data.session?.user)start(data.session.user);else{render();status('未ログインです。メールアドレスで新規登録またはログインしてください')}}).catch(e=>{render();status('認証確認エラー: '+e.message)})}
 else render();
 setInterval(()=>{if(ready)synchronize()},2500);
 window.addEventListener('beforeunload',()=>{ /* save happens regularly while page remains open */ });
