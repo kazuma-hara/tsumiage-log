@@ -320,7 +320,7 @@ ui.append(button('ログアウト',async()=>{
   if(error){signingOut=false;status('ログアウトに失敗しました: '+error.message);document.documentElement.classList.remove('auth-locked');ready=wasReady;return}
   clearPrivateCache();
   location.reload();
-}) ,true));
+} ,true));
 }
 }
 async function fetchAll(){
