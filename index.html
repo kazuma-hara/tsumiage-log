@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>積み上げログ</title><style>
+<html lang="ja" class="auth-locked"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>積み上げログ</title><style>
 :root{font-family:system-ui,"Noto Sans JP",sans-serif;color:#203044;background:#f2f5fa}*{box-sizing:border-box}body{margin:0}header{background:#fff;padding:18px 5%;border-bottom:1px solid #ddd;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}h1{font-size:23px;margin:0}h2{font-size:19px;margin:0 0 14px}main{max-width:1100px;margin:24px auto;padding:0 16px;display:grid;grid-template-columns:1fr 1fr;gap:18px}.card{background:white;border-radius:16px;box-shadow:0 3px 18px #182c4410;padding:20px;min-width:0}.wide{grid-column:1/-1}input,textarea,select,button{font:inherit}input,textarea,select{border:1px solid #cbd4df;border-radius:8px;padding:10px;max-width:100%}input[type=date]{width:170px}input[type=number]{width:82px}input[type=text]{width:100%}textarea{width:100%;min-height:110px;resize:vertical}button{background:#225cbb;color:white;border:0;border-radius:8px;padding:10px 14px;cursor:pointer}button.secondary{background:#e8edf5;color:#27405c}button.danger{background:#f9e3e3;color:#953c3c}.flex{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.row{padding:10px 0;border-bottom:1px solid #edf0f4;display:flex;align-items:center;gap:10px;justify-content:space-between}.row label{flex:1;word-break:break-word}
 .todo-row{flex-wrap:wrap;justify-content:flex-start}
 .todo-task-name,.todo-edit-input{flex:1;min-width:115px;overflow-wrap:anywhere}
@@ -16,6 +16,8 @@ input[type="time"] {font-size:16px;min-height:44px}
 .diary-overlay[hidden]{display:none}.diary-overlay-head{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 0}
 .diary-overlay textarea{flex:1;min-height:0;width:100%;font-size:17px;line-height:1.9;padding:18px;border-radius:12px;resize:none}
 @media(max-width:700px){.diary-editor{min-height:310px;font-size:17px;line-height:1.9}}
+/* データは認証とクラウド読込が完了するまで表示しない */
+html.auth-locked main,html.auth-locked footer,html.auth-locked header > .flex:first-of-type{display:none!important}
 </style></head><body><header><div><h1>積み上げログ</h1><div class="muted">TODO × 長期目標 × 日記</div></div><div class="flex"><button id="prevDay" class="secondary" aria-label="前日" title="前日">←</button><input id="day" type="date" aria-label="日付"><button id="nextDay" class="secondary" aria-label="翌日" title="翌日">→</button></div></header>
 <main><section class="card wide"><h2>今日の概要</h2><div class="flex"><span>総合スコア：</span><strong id="overviewScore">—</strong><span class="muted" id="overviewProgress"></span></div><div style="margin-top:14px;border-top:1px solid #edf0f4;padding-top:12px"><div class="flex" style="justify-content:space-between"><strong>デイリーレポート</strong><button id="aiSummarize" class="secondary" type="button">AIで要約</button></div><p id="aiSummary" style="line-height:1.8;white-space:pre-wrap">まだ要約がありません</p><div id="aiNotice" class="muted"></div></div></section>
 <section class="card"><h2>TODO（全日共通）</h2><div class="flex"><input id="task" type="text" placeholder="やることを入力"><button id="addTask">追加</button></div><div id="taskList"></div><div class="muted" id="taskStatus"></div><details id="completedTasks" style="margin-top:12px" hidden><summary style="cursor:pointer;font-size:14px;color:#64748b">完了済み（<span id="completedCount">0</span>件）</summary><div id="completedTaskList"></div></details></section>
@@ -251,6 +253,7 @@ const account=document.createElement('section');account.className='card wide';ac
 const footer=document.querySelector('footer');footer.before(account);account.style.maxWidth='1100px';account.style.margin='16px auto';account.style.width='calc(100% - 32px)';
 const ui=document.getElementById('authui'),quick=document.getElementById('quickSync'),status=s=>document.getElementById('syncstatus').textContent=s;
 let user=null,working=false,last=null,ready=false;
+function clearPrivateCache(){localStorage.removeItem(localKey);localStorage.removeItem(backupKey);last=null}
 const read=()=>{try{return JSON.parse(localStorage.getItem(localKey))||{tasks:[],goals:[],days:{}}}catch{return {tasks:[],goals:[],days:{}}}};
 function migrateScores(d){d.days??={};if(d.scoreSchema!==4){for(const e of Object.values(d.days))e.scores={};d.scoreSchema=4;}d.goals??=[];for(const g of d.goals)g.progress??=0;d.tasks??=[];for(const t of d.tasks)t.goalId='';d.routines??=[];d.routineChecks??=[];return d}
 const meaningful=d=>(d.goals?.length||0)+(d.tasks?.length||0)+(d.routines?.length||0)+(d.routineChecks?.length||0)+Object.keys(d.days||{}).length>0;
@@ -273,7 +276,28 @@ ui.append(button('新規登録',async()=>{const {error}=await sb.auth.signUp({em
 ui.append(document.createTextNode(user.email+' '));
 
 ui.append(button('クラウドから再取得',()=>initialLoad(true),true));
-ui.append(button('ログアウト',async()=>{ready=false;await sb.auth.signOut();user=null;render();status('ログアウトしました')} ,true));
+ui.append(button('ログアウト',async()=>{
+  if(working){status('同期処理が完了してからログアウトしてください');return}
+  if(ready){
+    const ok=await synchronize(true);
+    if(!ok){status('クラウドへの保存に失敗したため、ログアウトを中止しました。再度お試しください');return}
+  }else{
+    if(!confirm('クラウドへの同期が確認できません。端末内の記録をバックアップしてからログアウトしますか？'))return;
+    const raw=localStorage.getItem(localKey);
+    if(raw){
+      const blob=new Blob([raw],{type:'application/json'});
+      const u=URL.createObjectURL(blob),a=document.createElement('a');
+      a.href=u;a.download='tsumiage-before-logout.json';a.click();
+      setTimeout(()=>URL.revokeObjectURL(u),5000);
+    }
+  }
+  document.documentElement.classList.add('auth-locked');
+  ready=false;
+  const {error}=await sb.auth.signOut();
+  if(error){status('ログアウトに失敗しました: '+error.message);document.documentElement.classList.remove('auth-locked');ready=true;return}
+  clearPrivateCache();
+  location.reload();
+}) ,true));
 }
 }
 async function fetchAll(){
@@ -331,7 +355,7 @@ localStorage.setItem(backupKey,JSON.stringify(local))
 const changed=JSON.stringify(local)!==JSON.stringify(cloud);
 localStorage.setItem(localKey,JSON.stringify(cloud));last=JSON.stringify(cloud);ready=true;
 status('クラウド同期が有効です。変更は自動保存されます。');
-if(changed)location.reload()
+if(changed)location.reload();else document.documentElement.classList.remove('auth-locked')
 }catch(e){status('同期エラー: '+e.message)}finally{working=false}
 }
 async function synchronize(manual=false){
@@ -346,7 +370,7 @@ localStorage.setItem(localKey,JSON.stringify(local));last=JSON.stringify(local);
 quick.onclick=async()=>{if(!user)return;const ok=await synchronize(true);if(ok!==false&&ready)await initialLoad(true)};
 async function start(u){user=u;render();await initialLoad()}
 render();status(sb?'未ログインの場合はメールアドレスで登録・ログインしてください。':'接続ライブラリの読込に失敗しました');
-if(sb){sb.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_OUT'){user=null;ready=false;render()}});sb.auth.getSession().then(({data,error})=>{if(error){render();status('認証状態の確認に失敗しました: '+error.message)}else if(data.session?.user)start(data.session.user);else{render();status('未ログインです。メールアドレスで新規登録またはログインしてください')}}).catch(e=>{render();status('認証確認エラー: '+e.message)})}
+if(sb){sb.auth.onAuthStateChange((event,session)=>{if(event==='SIGNED_OUT'){document.documentElement.classList.add('auth-locked');user=null;ready=false;clearPrivateCache();render()}});sb.auth.getSession().then(({data,error})=>{if(error){render();status('認証状態の確認に失敗しました: '+error.message)}else if(data.session?.user)start(data.session.user);else{render();status('未ログインです。メールアドレスで新規登録またはログインしてください')}}).catch(e=>{render();status('認証確認エラー: '+e.message)})}
 else render();
 setInterval(()=>{if(ready)synchronize()},2500);
 window.addEventListener('beforeunload',()=>{ /* save happens regularly while page remains open */ });
