@@ -3,7 +3,9 @@
 :root{font-family:system-ui,"Noto Sans JP",sans-serif;color:#203044;background:#f2f5fa}*{box-sizing:border-box}body{margin:0}header{background:#fff;padding:18px 5%;border-bottom:1px solid #ddd;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}h1{font-size:23px;margin:0}h2{font-size:19px;margin:0 0 14px}main{max-width:1100px;margin:24px auto;padding:0 16px;display:grid;grid-template-columns:1fr 1fr;gap:18px}.card{background:white;border-radius:16px;box-shadow:0 3px 18px #182c4410;padding:20px;min-width:0}.wide{grid-column:1/-1}input,textarea,select,button{font:inherit}input,textarea,select{border:1px solid #cbd4df;border-radius:8px;padding:10px;max-width:100%}input[type=date]{width:170px}input[type=number]{width:82px}input[type=text]{width:100%}textarea{width:100%;min-height:110px;resize:vertical}button{background:#225cbb;color:white;border:0;border-radius:8px;padding:10px 14px;cursor:pointer}button.secondary{background:#e8edf5;color:#27405c}button.danger{background:#f9e3e3;color:#953c3c}.flex{display:flex;gap:9px;align-items:center;flex-wrap:wrap}.row{padding:10px 0;border-bottom:1px solid #edf0f4;display:flex;align-items:center;gap:10px;justify-content:space-between}.row label{flex:1;word-break:break-word}
 .todo-row{flex-wrap:wrap;justify-content:flex-start}
 .todo-task-name,.todo-edit-input{flex:1;min-width:115px;overflow-wrap:anywhere}
-.todo-drag{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;padding:6px;color:#64748b;font-weight:bold}
+.todo-drag{cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none;min-width:44px;min-height:44px;display:inline-flex;justify-content:center;align-items:center;border-radius:8px;background:#edf3fb;color:#365b8b;font-size:24px;font-weight:bold;flex-shrink:0}
+.todo-drag:active{cursor:grabbing}
+.todo-row.is-dragging{background:#f1f7ff;border-radius:8px;opacity:.85}
 .todo-row button{padding:8px 10px}
 .todo-row button.todo-arrow{min-width:35px}
 .todo-row.is-drag-over{outline:2px dashed #3e83d1;border-radius:8px}.muted{font-size:13px;color:#64748b}.bar{background:#e6edf5;height:9px;border-radius:12px;overflow:hidden;margin:7px 0}.fill{height:100%;background:#3680cf}.metric{display:grid;grid-template-columns:1fr 82px;align-items:center;gap:12px;margin:8px 0}.chip{font-size:12px;background:#edf4ff;color:#26549a;padding:4px 8px;border-radius:30px}.chart{display:flex;align-items:end;gap:10px;height:130px;border-bottom:1px solid #b8c7d6}.chart>div{flex:1;text-align:center;font-size:11px}.chart i{display:block;background:#3e83d1;min-height:1px;border-radius:4px 4px 0 0}.stat{font-size:30px;font-weight:700}.hint{margin-top:12px;font-size:12px;color:#64748b}@media(max-width:700px){main{display:block;margin-top:12px}.card{margin-bottom:14px;padding:17px}header{padding:15px}h1{font-size:20px}} 
@@ -148,17 +150,48 @@ function relocateTask(sourceId,targetId){
   save();redraw();
 }
 function taskRow(t,list,index){
-  const row=text('div','');row.className='row todo-row';
+  const row=text('div','');row.className='row todo-row';row.dataset.taskId=t.id;
   const cb=document.createElement('input');cb.type='checkbox';cb.checked=!!t.done;
   cb.setAttribute('aria-label',t.name+'の完了状態');
   cb.onchange=()=>{t.done=cb.checked;if(t.done)t.completedAt=new Date().toISOString();save();redraw()};
   const drag=text('span','⠿');drag.className='todo-drag';drag.draggable=true;
-  drag.title='PCではドラッグして並べ替え';drag.setAttribute('aria-label','並べ替えハンドル');
+  drag.title='つかんで上下に移動';drag.setAttribute('aria-label',t.name+'をドラッグして並べ替え');drag.setAttribute('role','button');drag.tabIndex=0;
   drag.ondragstart=e=>{e.dataTransfer.setData('text/plain',t.id);e.dataTransfer.effectAllowed='move'};
   row.ondragover=e=>{e.preventDefault();row.classList.add('is-drag-over')};
   row.ondragleave=()=>row.classList.remove('is-drag-over');
   row.ondrop=e=>{e.preventDefault();row.classList.remove('is-drag-over');relocateTask(e.dataTransfer.getData('text/plain'),t.id)};
   drag.ondragend=()=>document.querySelectorAll('.todo-row.is-drag-over').forEach(el=>el.classList.remove('is-drag-over'));
+
+  // スマホの Pointer Events によるドラッグ。スクロール抑制はハンドルだけに限定する。
+  let touchPointer=null,dropTarget=null;
+  function clearTouchDrag(){
+    row.classList.remove('is-dragging');
+    document.querySelectorAll('.todo-row.is-drag-over').forEach(el=>el.classList.remove('is-drag-over'));
+    touchPointer=null;dropTarget=null;
+  }
+  drag.addEventListener('pointerdown',e=>{
+    if(e.pointerType==='mouse'||!e.isPrimary)return;
+    touchPointer=e.pointerId;dropTarget=null;
+    try{drag.setPointerCapture(e.pointerId)}catch{}
+    row.classList.add('is-dragging');
+    e.preventDefault();
+  });
+  drag.addEventListener('pointermove',e=>{
+    if(touchPointer!==e.pointerId)return;
+    const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('.todo-row');
+    document.querySelectorAll('.todo-row.is-drag-over').forEach(el=>el.classList.remove('is-drag-over'));
+    if(target&&target!==row){target.classList.add('is-drag-over');dropTarget=target.dataset.taskId}
+    else dropTarget=null;
+    e.preventDefault();
+  });
+  drag.addEventListener('pointerup',e=>{
+    if(touchPointer!==e.pointerId)return;
+    const dest=dropTarget;
+    clearTouchDrag();
+    if(dest&&dest!==t.id)relocateTask(t.id,dest);
+  });
+  drag.addEventListener('pointercancel',clearTouchDrag);
+
   const label=text('label',t.name);label.className='todo-task-name';
   if(t.done){label.style.textDecoration='line-through';
     if(t.completedAt){
